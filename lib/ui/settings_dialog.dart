@@ -3,6 +3,7 @@ import '../services/monaco_local.dart';
 import 'about_dialog.dart';
 import '../state/ide_state.dart';
 import '../theme/ide_theme.dart';
+import 'editor_diag_dialog.dart';
 import 'snippets_dialog.dart';
 
 const _fonts = <String>['', 'Cascadia Code', 'JetBrains Mono', 'Fira Code', 'Source Code Pro', 'Consolas', 'Courier New'];
@@ -89,6 +90,11 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                 selected: {s.tabSize},
                 onSelectionChanged: (v) => setState(() => s.updateSettings(tab: v.first)),
               ),
+            ]),
+            _sw('Modo ligero', 'Desactiva minimapa, colores de corchetes, CodeLens y otros extras (para equipos lentos)', s.lightMode, (v) => s.updateSettings(light: v)),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              OutlinedButton.icon(onPressed: s.restartEditor, icon: const Icon(Icons.restart_alt, size: 18), label: const Text('Reiniciar el editor')),
+              OutlinedButton.icon(onPressed: () => showEditorDiagnostics(context, s), icon: const Icon(Icons.monitor_heart_outlined, size: 18), label: const Text('Diagnóstico del editor…')),
             ]),
             const SizedBox(height: 8),
             Align(alignment: Alignment.centerLeft, child: OutlinedButton.icon(onPressed: () => showSnippetsManager(context, s), icon: const Icon(Icons.bolt, size: 18), label: const Text('Gestionar snippets propios…'))),

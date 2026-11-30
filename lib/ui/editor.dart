@@ -44,7 +44,7 @@ require(['vs/editor/editor.main'],()=>{
   const flushChange=(m)=>{
     if(!m||!m.__pending)return;
     clearTimeout(m.__s);m.__pending=false;m.__dirtySent=false;
-    call('changed',m.__path,m.getValue());
+    window.__ch=(window.__ch||0)+1;call('changed',m.__path,m.getValue());
   };
   const queueChange=(m)=>{
     if(!m.__dirtySent){m.__dirtySent=true;call('dirty',m.__path);}
@@ -84,6 +84,10 @@ require(['vs/editor/editor.main'],()=>{
   const gutterIds={};
   window.setGutter=(p,rs)=>{const m=models[p];if(!m)return;gutterIds[p]=m.deltaDecorations(gutterIds[p]||[],rs.map(r=>({range:new monaco.Range(r[0],1,r[1],1),options:{isWholeLine:true,linesDecorationsClassName:r[2]===0?'gt-add':(r[2]===1?'gt-mod':'gt-del')}})));};
   window.USNIP=[];
+  window.__k=0;window.__c=0;window.__lk=0;window.__lc=0;window.__ch=0;
+  document.addEventListener('keydown',()=>{window.__k++;window.__lk=Date.now();},true);
+  document.addEventListener('mousedown',()=>{window.__c++;window.__lc=Date.now();},true);
+  window.diag=()=>JSON.stringify({ready:!!window.ed,docFocus:document.hasFocus(),active:(document.activeElement&&(document.activeElement.className||document.activeElement.tagName))||'',models:Object.keys(models).length,keydowns:window.__k,clicks:window.__c,sinceKeyMs:window.__lk?Date.now()-window.__lk:-1,sinceClickMs:window.__lc?Date.now()-window.__lc:-1,changes:window.__ch,lines:ed.getModel()?ed.getModel().getLineCount():0});
   window.setUserSnippets=(a)=>{window.USNIP=a||[];};
   const markConflicts=(m)=>{
     const p=m.__path;
@@ -112,6 +116,11 @@ require(['vs/editor/editor.main'],()=>{
   ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.Equal,()=>call('zoom',1));
   ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.Minus,()=>call('zoom',-1));
   ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.Digit0,()=>call('zoom',0));
+  ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyMod.Shift|monaco.KeyCode.KeyL,()=>call('dbg','chat'));
+  ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyMod.Shift|monaco.KeyCode.KeyP,()=>call('dbg','palette'));
+  ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyP,()=>call('dbg','files'));
+  ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.Backquote,()=>call('dbg','terminal'));
+  ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyO,()=>call('dbg','openfolder'));
   const MC={red:'F44336',pink:'E91E63',purple:'9C27B0',deepPurple:'673AB7',indigo:'3F51B5',blue:'2196F3',lightBlue:'03A9F4',cyan:'00BCD4',teal:'009688',green:'4CAF50',lightGreen:'8BC34A',lime:'CDDC39',yellow:'FFEB3B',amber:'FFC107',orange:'FF9800',deepOrange:'FF5722',brown:'795548',grey:'9E9E9E',blueGrey:'607D8B',black:'000000',white:'FFFFFF',redAccent:'FF5252',pinkAccent:'FF4081',purpleAccent:'E040FB',indigoAccent:'536DFE',blueAccent:'448AFF',cyanAccent:'18FFFF',tealAccent:'64FFDA',greenAccent:'69F0AE',amberAccent:'FFD740',orangeAccent:'FFAB40',yellowAccent:'FFFF00'};
   const hex2c=(h,a)=>({red:parseInt(h.slice(0,2),16)/255,green:parseInt(h.slice(2,4),16)/255,blue:parseInt(h.slice(4,6),16)/255,alpha:a});
   monaco.languages.registerColorProvider('dart',{
@@ -186,7 +195,7 @@ require(['vs/editor/editor.main'],()=>{
   window.setText=(p,t)=>{const m=models[p];if(!m)return;suppress=true;m.setValue(t);suppress=false;};
   window.setMarkers=(p,ms)=>{const m=models[p];if(m)monaco.editor.setModelMarkers(m,'dart',ms);};
   window.reveal=(l,c)=>{const pos={lineNumber:l,column:c};ed.setPosition(pos);ed.revealPositionInCenter(pos);ed.focus();};
-  window.applySettings=(fs,mm,wrap,fam,lig,tab)=>{ed.updateOptions({fontSize:fs,minimap:{enabled:mm},wordWrap:wrap?'on':'off',fontFamily:fam?fam:'Consolas, "Courier New", monospace',fontLigatures:lig,tabSize:tab});monaco.editor.getModels().forEach(m=>m.updateOptions({tabSize:tab}));};
+  window.applySettings=(fs,mm,wrap,fam,lig,tab,light)=>{ed.updateOptions({fontSize:fs,minimap:{enabled:mm&&!light},wordWrap:wrap?'on':'off',fontFamily:fam?fam:'Consolas, "Courier New", monospace',fontLigatures:lig&&!light,tabSize:tab,bracketPairColorization:{enabled:!light},codeLens:!light,stickyScroll:{enabled:!light},colorDecorators:!light,occurrencesHighlight:light?'off':'singleFile',selectionHighlight:!light,renderLineHighlight:light?'none':'line',guides:{indentation:!light,bracketPairs:false},hover:{enabled:true,delay:light?600:300},quickSuggestionsDelay:light?250:120});monaco.editor.getModels().forEach(m=>m.updateOptions({tabSize:tab}));};
   window.applyTheme=(def,id)=>{monaco.editor.defineTheme(id,def);monaco.editor.setTheme(id);document.body.style.background=def.colors['editor.background'];};
   call('ready');
 });
@@ -354,6 +363,50 @@ class _EditorAreaState extends State<EditorArea> {
     s.onMarkers = (path, list) {
       if (_ready) _js('setMarkers(${jsonEncode(path)},${jsonEncode(_markers(list))})');
     };
+    s.onDiagnose = (reset) async {
+      if (!_useWeb) return 'Editor de respaldo (Linux): no usa WebView, no hay nada que medir.';
+      final c = _c;
+      if (c == null || !_ready) return 'El editor aún no está listo (WebView ${c == null ? 'sin crear' : 'cargando'}).';
+      if (reset) {
+        await c.evaluateJavascript(source: 'window.__k=0;window.__c=0;window.__ch=0;');
+        return '';
+      }
+      final sw = Stopwatch()..start();
+      try {
+        final raw = await c.evaluateJavascript(source: 'window.diag&&window.diag()').timeout(const Duration(seconds: 5));
+        sw.stop();
+        dynamic j = raw;
+        if (j is String) j = jsonDecode(j);
+        if (j is String) j = jsonDecode(j);
+        final m = j as Map;
+        final keys = (m['keydowns'] as num?)?.toInt() ?? 0, clicks = (m['clicks'] as num?)?.toInt() ?? 0;
+        final ms = sw.elapsedMilliseconds;
+        final b = StringBuffer()
+          ..writeln('Latencia Dart ⇄ WebView:  $ms ms')
+          ..writeln('Página con foco:           ${m['docFocus'] == true ? 'sí' : 'NO'}')
+          ..writeln('Elemento activo:           ${m['active']}')
+          ..writeln('Archivos / líneas:         ${m['models']} / ${m['lines']}')
+          ..writeln('Teclas recibidas:          $keys')
+          ..writeln('Clics recibidos:           $clicks')
+          ..writeln('Cambios enviados a Dart:   ${m['changes']}')
+          ..writeln('Modo ligero:               ${s.lightMode ? 'activado' : 'desactivado'}')
+          ..writeln('');
+        if (keys == 0 && clicks == 0) {
+          b.writeln('⚠ El editor NO recibió ninguna tecla ni clic durante la prueba.');
+          b.writeln('  Los eventos no están llegando al WebView (problema de foco/entrada del plugin).');
+          b.writeln('  Prueba «Reiniciar el editor» y vuelve a medir; si persiste, envía este informe.');
+        } else if (ms > 400) {
+          b.writeln('⚠ El puente con el editor tarda mucho ($ms ms): la app está sobrecargada.');
+          b.writeln('  Activa el «Modo ligero» en Ajustes y ejecuta con: flutter run -d windows --release');
+        } else {
+          b.writeln('✓ Los eventos llegan al editor y el puente responde bien.');
+          b.writeln('  Si aun así notas lentitud, activa el «Modo ligero» o ejecuta en --release.');
+        }
+        return b.toString();
+      } catch (e) {
+        return 'El editor no respondió en 5 s: $e\n\n⚠ El WebView está bloqueado. Prueba «Reiniciar el editor».';
+      }
+    };
     s.onGutter = (path, rs) {
       if (_ready) _js('setGutter(${jsonEncode(path)},${jsonEncode(rs)})');
     };
@@ -381,7 +434,7 @@ class _EditorAreaState extends State<EditorArea> {
   @override
   void dispose() {
     s.removeListener(_sync);
-    s.onMarkers = s.onDocClosed = s.onExternalChange = s.onBreakpoints = s.onDebugLine = s.onGutter = null;
+    s.onMarkers = s.onDocClosed = s.onExternalChange = s.onBreakpoints = s.onDebugLine = s.onGutter = s.onDiagnose = null;
     for (final c in _plainCtl.values) {
       c.dispose();
     }
@@ -404,7 +457,7 @@ class _EditorAreaState extends State<EditorArea> {
     }
     if (_setRev != s.settingsRev) {
       _setRev = s.settingsRev;
-      _js('applySettings(${s.fontSize},${s.minimap},${s.wordWrap},${jsonEncode(s.fontFamily)},${s.fontLigatures},${s.tabSize})');
+      _js('applySettings(${s.fontSize},${s.minimap},${s.wordWrap},${jsonEncode(s.fontFamily)},${s.fontLigatures},${s.tabSize},${s.lightMode})');
       _js('setUserSnippets(${jsonEncode(s.userSnippets)})');
     }
     final d = s.current;

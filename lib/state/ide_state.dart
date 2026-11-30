@@ -14,6 +14,7 @@ import '../app_info.dart';
 import '../services/lsp.dart';
 import '../services/updater.dart';
 import '../services/app_log.dart';
+import '../ai/chat_session.dart';
 import '../services/vm_service.dart';
 import '../services/merge_conflicts.dart';
 import '../services/monaco_local.dart';
@@ -120,6 +121,7 @@ class IdeState extends ChangeNotifier {
   String fontFamily = '';
   bool fontLigatures = false;
   int tabSize = 2;
+  bool lightMode = false;
   int settingsRev = 0, saveRev = 0;
   Timer? _autoTimer;
   final dirtyRev = ValueNotifier<int>(0);
@@ -255,6 +257,7 @@ class IdeState extends ChangeNotifier {
     fontFamily = _prefs!.getString('fontFamily') ?? '';
     fontLigatures = _prefs!.getBool('fontLigatures') ?? false;
     tabSize = _prefs!.getInt('tabSize') ?? 2;
+    lightMode = _prefs!.getBool('lightMode') ?? false;
     followSystem = _prefs!.getBool('followSystem') ?? false;
     lightThemeId = _prefs!.getString('lightThemeId') ?? 'light';
     darkThemeId = _prefs!.getString('darkThemeId') ?? 'dark';
@@ -871,7 +874,7 @@ class IdeState extends ChangeNotifier {
   }
 
   // ---------- Ajustes / ejecución / tareas ----------
-  void updateSettings({double? font, bool? mm, bool? wrap, bool? auto, bool? fmt, bool? pubget, String? family, bool? lig, int? tab}) {
+  void updateSettings({double? font, bool? mm, bool? wrap, bool? auto, bool? fmt, bool? pubget, String? family, bool? lig, int? tab, bool? light}) {
     autoPubGet = pubget ?? autoPubGet;
     _prefs?.setBool('autoPubGet', autoPubGet);
     fontFamily = family ?? fontFamily;
@@ -880,6 +883,8 @@ class IdeState extends ChangeNotifier {
     _prefs?.setString('fontFamily', fontFamily);
     _prefs?.setBool('fontLigatures', fontLigatures);
     _prefs?.setInt('tabSize', tabSize);
+    lightMode = light ?? lightMode;
+    _prefs?.setBool('lightMode', lightMode);
     fontSize = font ?? fontSize;
     minimap = mm ?? minimap;
     wordWrap = wrap ?? wordWrap;
@@ -1597,6 +1602,8 @@ class IdeState extends ChangeNotifier {
         stopDebug();
       case 'gotest':
         toggleTestFile();
+      default:
+        onShortcut?.call(k);
     }
   }
 
@@ -2505,6 +2512,19 @@ class IdeState extends ChangeNotifier {
     _prefs?.setString('lightThemeId', lightThemeId);
     _prefs?.setString('darkThemeId', darkThemeId);
     applySystemTheme();
+    notifyListeners();
+  }
+
+  // ---------- Chat con IA ----------
+  void Function(String name)? onShortcut;
+  late final ChatSession chat = ChatSession(this);
+
+  // ---------- Editor: reinicio y diagnóstico ----------
+  Future<String> Function(bool reset)? onDiagnose;
+
+  void restartEditor() {
+    monacoRev++;
+    info('Editor reiniciado');
     notifyListeners();
   }
 

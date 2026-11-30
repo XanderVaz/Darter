@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -9,12 +10,14 @@ import 'about_dialog.dart';
 import 'arb_editor.dart';
 import 'assets_dialog.dart';
 import 'bottom_panel.dart';
+import 'chat_panel.dart';
 import 'command_palette.dart';
 import 'common.dart';
 import 'logo.dart';
 import 'create_project.dart';
 import 'debug_panel.dart';
 import 'diff_view.dart';
+import 'editor_diag_dialog.dart';
 import 'env_dialog.dart';
 import 'merge_resolver.dart';
 import 'deps_panel.dart';
@@ -42,6 +45,8 @@ class _IdeShellState extends State<IdeShell> {
   final _visited = <int>{0};
   bool showBottom = true;
   double sideW = 320;
+  bool showChat = false;
+  double chatW = 440;
   IdeState get s => widget.state;
 
   @override
@@ -53,6 +58,20 @@ class _IdeShellState extends State<IdeShell> {
       _visited.add(3);
     });
     s.onOpenResolver = (path) => showMergeResolver(context, s, path);
+    s.onShortcut = (k) {
+      switch (k) {
+        case 'chat':
+          _toggleChat();
+        case 'palette':
+          _palette(true);
+        case 'files':
+          _palette(false);
+        case 'terminal':
+          _toggleBottom();
+        case 'openfolder':
+          pickAndOpenFolder(s);
+      }
+    };
     WidgetsBinding.instance.addPostFrameCallback((_) => _startupFlow());
     s.onToast = (m) {
       if (!mounted) return;
@@ -124,6 +143,7 @@ class _IdeShellState extends State<IdeShell> {
     ]);
   }
   void _toggleBottom() => setState(() => showBottom = !showBottom);
+  void _toggleChat() => setState(() => showChat = !showChat);
   void _f5() {
     if (s.debugActive) {
       if (s.debugPaused) s.dbgContinue();
@@ -201,6 +221,10 @@ class _IdeShellState extends State<IdeShell> {
         PaletteCmd('Buscar actualizaciones…', Icons.system_update_alt, () => showUpdateDialog(context, s)),
         PaletteCmd('Atajos de teclado', Icons.keyboard_outlined, () => showShortcuts(context, s)),
         PaletteCmd('Verificar entorno (Flutter, Dart, Git)…', Icons.health_and_safety_outlined, () => showEnvCheck(context, s)),
+        PaletteCmd('Asistente IA: Claude, Gemini, Qwen…', Icons.auto_awesome, _toggleChat, hint: 'Ctrl+Shift+L'),
+        PaletteCmd('Reiniciar el editor', Icons.restart_alt, s.restartEditor),
+        PaletteCmd('Diagnóstico del editor…', Icons.monitor_heart_outlined, () => showEditorDiagnostics(context, s)),
+        PaletteCmd(s.lightMode ? 'Desactivar modo ligero' : 'Activar modo ligero', Icons.speed, () => s.updateSettings(light: !s.lightMode)),
         PaletteCmd('Gestionar snippets propios…', Icons.bolt, () => showSnippetsManager(context, s)),
         PaletteCmd('Tareas del proyecto…', Icons.checklist_rtl, () => showTasksManager(context, s)),
         for (final tk in s.projectTasks) PaletteCmd('Tarea: ${tk['name']}', Icons.play_circle_outline, () => s.runTask(tk)),
@@ -232,6 +256,7 @@ class _IdeShellState extends State<IdeShell> {
               const SingleActivator(LogicalKeyboardKey.keyS, control: true): s.save,
               const SingleActivator(LogicalKeyboardKey.keyS, meta: true): s.save,
               const SingleActivator(LogicalKeyboardKey.backquote, control: true): _toggleBottom,
+              const SingleActivator(LogicalKeyboardKey.keyL, control: true, shift: true): _toggleChat,
               const SingleActivator(LogicalKeyboardKey.keyO, control: true): () => pickAndOpenFolder(s),
               const SingleActivator(LogicalKeyboardKey.keyP, control: true): () => _palette(false),
               const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): () => _palette(true),
@@ -266,6 +291,17 @@ class _IdeShellState extends State<IdeShell> {
                           if (showBottom) SizedBox(height: 260, child: BottomPanel(s, onClose: _toggleBottom)),
                         ]),
                       ),
+                      if (showChat) ...[
+                        MouseRegion(
+                          cursor: SystemMouseCursors.resizeColumn,
+                          child: GestureDetector(
+                            onHorizontalDragUpdate: (d) => setState(() => chatW = (chatW - d.delta.dx).clamp(320.0, 760.0)),
+                            child: Container(width: 5, color: t.border),
+                          ),
+                        ),
+                        SizedBox(width: chatW, child: ColoredBox(color: t.side, child: ChatPanel(s, onClose: _toggleChat))),
+                      ],
+                      _chatRail(t),
                     ]),
                   ),
                   _status(t),
@@ -287,7 +323,12 @@ class _IdeShellState extends State<IdeShell> {
         color: t.side,
         height: 42,
         padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: Row(children: [
+        child: LayoutBuilder(
+          builder: (context, box) => SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              width: math.max(box.maxWidth, 1180.0),
+              child: Row(children: [
           const LogoMark(size: 28, background: true),
           const SizedBox(width: 6),
           _menuBtn('Archivo', [
@@ -329,6 +370,7 @@ class _IdeShellState extends State<IdeShell> {
             const PopupMenuDivider(),
             const PopupMenuItem(value: 'keys', child: Text('Atajos de teclado')),
             const PopupMenuItem(value: 'env', child: Text('Verificar entorno (Flutter, Dart, Git)…')),
+            const PopupMenuItem(value: 'diag', child: Text('Diagnóstico del editor…')),
             PopupMenuItem(value: 'notes', enabled: kRepoConfigured, child: const Text('Notas de la versión (GitHub)')),
             PopupMenuItem(value: 'issue', enabled: kRepoConfigured, child: const Text('Reportar un problema')),
             const PopupMenuItem(value: 'log', child: Text('Ver registro de errores')),
@@ -337,6 +379,7 @@ class _IdeShellState extends State<IdeShell> {
             if (v == 'update') showUpdateDialog(context, s);
             if (v == 'keys') showShortcuts(context, s);
             if (v == 'env') showEnvCheck(context, s);
+            if (v == 'diag') showEditorDiagnostics(context, s);
             if (v == 'notes') s.openUrl('$kRepoUrl/releases/tag/v$kAppVersion');
             if (v == 'issue') s.openUrl(issueUrl());
             if (v == 'log') showErrorLog(context, s);
@@ -414,7 +457,28 @@ class _IdeShellState extends State<IdeShell> {
             iconBtn(Icons.speed, s.devToolsUrl != null ? 'Abrir DevTools' : 'DevTools (esperando enlace)', s.openDevTools, color: s.devToolsUrl != null ? Colors.lightBlueAccent : t.muted, size: 20),
             iconBtn(Icons.stop, 'Stop', s.stop, color: Colors.redAccent, size: 20),
           ],
+          iconBtn(Icons.auto_awesome, 'Asistente IA (Ctrl+Shift+L)', _toggleChat, color: showChat ? t.accent : t.muted, size: 18),
           iconBtn(Icons.terminal, 'Terminal', _toggleBottom, color: showBottom ? t.text : t.muted, size: 18),
+              ]),
+            ),
+          ),
+        ),
+      );
+
+  /// Barra fina del borde derecho con el botón del asistente de IA (siempre visible).
+  Widget _chatRail(IdeTheme t) => Container(
+        width: 44,
+        color: t.tab,
+        child: Column(children: [
+          Container(
+            decoration: BoxDecoration(border: Border(right: BorderSide(width: 2, color: showChat ? t.accent : Colors.transparent))),
+            child: IconButton(
+              tooltip: 'Asistente IA: Claude, Gemini, Qwen… (Ctrl+Shift+L)',
+              iconSize: 22,
+              icon: Icon(Icons.auto_awesome, color: showChat ? t.accent : t.muted),
+              onPressed: _toggleChat,
+            ),
+          ),
         ]),
       );
 
@@ -434,6 +498,9 @@ class _IdeShellState extends State<IdeShell> {
       width: 48,
       color: t.tab,
       child: Column(children: [
+        Expanded(
+          child: SingleChildScrollView(
+            child: Column(children: [
         for (var i = 0; i < items.length; i++)
           Container(
             decoration: BoxDecoration(border: Border(left: BorderSide(width: 2, color: side == i ? t.accent : Colors.transparent))),
@@ -447,7 +514,9 @@ class _IdeShellState extends State<IdeShell> {
               }),
             ),
           ),
-        const Spacer(),
+            ]),
+          ),
+        ),
         IconButton(tooltip: 'Paleta de comandos (Ctrl+Shift+P)', icon: Icon(Icons.keyboard_command_key, color: t.muted), onPressed: () => _palette(true)),
         IconButton(tooltip: 'Ajustes', icon: Icon(Icons.settings_outlined, color: t.muted), onPressed: () => showSettings(context, s)),
         const SizedBox(height: 6),
