@@ -65,7 +65,10 @@ class _ChatPanelState extends State<ChatPanel> {
   Future<void> _saveSetup() async {
     final err = await chat.saveSetup(_key.text, _url.text);
     setState(() => _keyErr = err ?? '');
-    if (err == null) _key.clear();
+    if (err == null) {
+      _key.clear();
+      chat.testConnection();
+    }
   }
 
   Future<void> _menu(String v) async {
@@ -76,6 +79,8 @@ class _ChatPanelState extends State<ChatPanel> {
         s.info(await chat.undo());
       case 'new':
         chat.newChat();
+      case 'test':
+        chat.testConnection();
       case 'url':
         {
           final u = await promptText(context, s, 'URL base de la API', initial: chat.baseUrl, hint: 'http://localhost:11434/v1');
@@ -133,6 +138,7 @@ class _ChatPanelState extends State<ChatPanel> {
                 CheckedPopupMenuItem(value: 'auto', checked: chat.autoApply, child: const Text('Aplicar ediciones sin preguntar')),
                 const PopupMenuItem(value: 'undo', child: Text('Deshacer el último cambio del asistente')),
                 const PopupMenuItem(value: 'new', child: Text('Nuevo chat')),
+                PopupMenuItem(value: 'test', child: Text(chat.testing ? 'Probando conexión…' : 'Probar la conexión')),
                 const PopupMenuDivider(),
                 if (chat.def.editableUrl) const PopupMenuItem(value: 'url', child: Text('Cambiar la URL del servidor…')),
                 if (chat.def.needsKey) const PopupMenuItem(value: 'key', child: Text('Borrar la API key de este proveedor…')),
@@ -254,7 +260,11 @@ class _ChatPanelState extends State<ChatPanel> {
 
   // ───────── mensajes ─────────
   Widget _empty(IdeTheme t) {
-    final tips = <(String, String, bool)>[
+    final tips = s.root == null ? <(String, String, bool)>[
+      ('Crear una app de Flutter', 'Crea una app de Flutter nueva llamada ', false),
+      ('Crear una app de consola de Dart', 'Crea un proyecto de consola de Dart llamado ', false),
+      ('Crear un paquete de Flutter', 'Crea un paquete de Flutter llamado ', false),
+    ] : <(String, String, bool)>[
       ('Explica este proyecto', 'Explícame cómo está organizado este proyecto y qué hace cada parte importante.', true),
       ('Encuentra y arregla errores', 'Revisa los errores del analizador y corrígelos con cambios mínimos.', true),
       ('Escribe pruebas', 'Escribe pruebas para el archivo activo y ejecútalas.', true),
@@ -264,7 +274,7 @@ class _ChatPanelState extends State<ChatPanel> {
     return ListView(padding: const EdgeInsets.all(18), children: [
       Text('¿En qué trabajamos${s.root == null ? '' : ' en «${p.basename(s.root!)}»'}?', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
       const SizedBox(height: 6),
-      Text('Pídeme cambios, explicaciones o pruebas. Solo trabajo con los archivos de este proyecto.', style: TextStyle(color: t.muted, height: 1.4)),
+      Text(s.root == null ? 'No hay un proyecto abierto. Pídeme crear uno nuevo (te preguntaré lo que falte) o abre una carpeta desde el menú Archivo.' : 'Pídeme cambios, explicaciones o pruebas. Solo trabajo con los archivos de este proyecto.', style: TextStyle(color: t.muted, height: 1.4)),
       const SizedBox(height: 14),
       Wrap(spacing: 8, runSpacing: 8, children: [
         for (final tip in tips)
@@ -295,7 +305,7 @@ class _ChatPanelState extends State<ChatPanel> {
         if (i == chat.items.length) {
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Row(children: [const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)), const SizedBox(width: 10), Text(chat.pending != null ? 'Esperando tu aprobación…' : 'Claude está trabajando…', style: TextStyle(fontSize: 12, color: t.muted))]),
+            child: Row(children: [const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)), const SizedBox(width: 10), Text(chat.pending != null ? 'Esperando tu aprobación…' : '${chat.def.name} · ${chat.phase} ${chat.busySeconds} s', style: TextStyle(fontSize: 12, color: t.muted))]),
           );
         }
         return _item(chat.items[i], t);
@@ -484,7 +494,7 @@ class _ChatPanelState extends State<ChatPanel> {
               maxLines: 6,
               style: const TextStyle(fontSize: 13.5),
               decoration: InputDecoration(
-                hintText: 'Pídele algo sobre tu proyecto…',
+                hintText: s.root == null ? 'Describe el proyecto que quieres crear…' : 'Pídele algo sobre tu proyecto…',
                 suffixIcon: chat.busy
                     ? iconBtn(Icons.stop_circle_outlined, 'Detener', chat.cancel, color: Colors.redAccent, size: 22)
                     : iconBtn(Icons.send_rounded, 'Enviar (Enter)', _send, color: t.accent, size: 20),

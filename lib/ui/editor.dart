@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -233,6 +234,9 @@ class EditorArea extends StatefulWidget {
 }
 
 class _EditorAreaState extends State<EditorArea> {
+  final _tabScroll = ScrollController();
+  final _tabKeys = <String, GlobalKey>{};
+  String? _lastTabPath;
   InAppWebViewController? _c;
   bool _ready = false;
   String? _shown, _themeId;
@@ -433,6 +437,7 @@ class _EditorAreaState extends State<EditorArea> {
 
   @override
   void dispose() {
+    _tabScroll.dispose();
     s.removeListener(_sync);
     s.onMarkers = s.onDocClosed = s.onExternalChange = s.onBreakpoints = s.onDebugLine = s.onGutter = s.onDiagnose = null;
     for (final c in _plainCtl.values) {
@@ -485,13 +490,36 @@ class _EditorAreaState extends State<EditorArea> {
         listenable: Listenable.merge([s, s.dirtyRev, s.diagRev]),
         builder: (_, __) {
           final t = s.theme;
+          final activePath = s.current?.path;
+          if (activePath != null && activePath != _lastTabPath) {
+            _lastTabPath = activePath;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final c = _tabKeys[activePath]?.currentContext;
+              if (c != null && c.mounted) Scrollable.ensureVisible(c, duration: const Duration(milliseconds: 150), alignment: 0.5);
+            });
+          }
           return Column(children: [
             Container(
               height: 36,
               color: t.side,
-              child: ListView(scrollDirection: Axis.horizontal, children: [
+              child: Row(children: [
+                Expanded(
+                  child: Listener(
+                    onPointerSignal: (e) {
+                      if (e is PointerScrollEvent && _tabScroll.hasClients) {
+                        final d = e.scrollDelta.dy != 0 ? e.scrollDelta.dy : e.scrollDelta.dx;
+                        _tabScroll.jumpTo((_tabScroll.offset + d).clamp(0.0, _tabScroll.position.maxScrollExtent));
+                      }
+                    },
+                    child: ScrollConfiguration(
+                      behavior: ScrollConfiguration.of(context).copyWith(
+                        scrollbars: false,
+                        dragDevices: {PointerDeviceKind.touch, PointerDeviceKind.mouse, PointerDeviceKind.trackpad},
+                      ),
+                      child: ListView(controller: _tabScroll, scrollDirection: Axis.horizontal, children: [
                 for (var i = 0; i < s.docs.length; i++)
                   Tooltip(
+                    key: _tabKeys[s.docs[i].path] ??= GlobalKey(),
                     message: s.docs[i].path,
                     child: InkWell(
                       onTap: () => s.setActive(i),
@@ -511,6 +539,32 @@ class _EditorAreaState extends State<EditorArea> {
                         ]),
                       ),
                     ),
+                  ),
+                      ]),
+                    ),
+                  ),
+                ),
+                if (s.docs.length > 1)
+                  PopupMenuButton<int>(
+                    tooltip: 'Archivos abiertos (${s.docs.length})',
+                    icon: Icon(Icons.expand_more, size: 20, color: t.muted),
+                    padding: EdgeInsets.zero,
+                    onSelected: s.setActive,
+                    itemBuilder: (_) => [
+                      for (var i = 0; i < s.docs.length; i++)
+                        PopupMenuItem(
+                          value: i,
+                          height: 34,
+                          child: Row(children: [
+                            Icon(i == s.active ? Icons.check : null, size: 15),
+                            const SizedBox(width: 8),
+                            Icon(fileIcon(s.docs[i].name), size: 14, color: fileColor(s.docs[i].name, t)),
+                            const SizedBox(width: 8),
+                            Flexible(child: Text(s.docs[i].name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13))),
+                            if (s.docs[i].dirty) const Padding(padding: EdgeInsets.only(left: 6), child: Icon(Icons.circle, size: 8)),
+                          ]),
+                        ),
+                    ],
                   ),
               ]),
             ),

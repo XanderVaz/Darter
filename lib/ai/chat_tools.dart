@@ -124,6 +124,7 @@ const kTools = <Map<String, dynamic>>[
           'enum': ['flutter_app', 'flutter_package', 'flutter_plugin', 'dart_console', 'dart_package'],
         },
         'org': {'type': 'string', 'description': 'Reverse-domain organization for Flutter apps, e.g. com.example'},
+        'location': {'type': 'string', 'description': 'Optional ABSOLUTE parent folder where the project folder is created. Default: next to the current project, or the last used folder. The user approves the final path.'},
       },
       'required': ['name'],
     },
@@ -483,7 +484,8 @@ class ChatTools {
     final kind = '${a['kind'] ?? 'flutter_app'}';
     final org = '${a['org'] ?? 'com.example'}'.trim();
     final home = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '.';
-    final parent = s.root != null ? p.dirname(s.root!) : (s.lastDir ?? home);
+    final loc = '${a['location'] ?? ''}'.trim();
+    final parent = (loc.isNotEmpty && p.isAbsolute(loc)) ? loc : (s.root != null ? p.dirname(s.root!) : (s.lastDir ?? home));
     final target = p.join(parent, name);
     if (FileSystemEntity.typeSync(target) != FileSystemEntityType.notFound) return _err('Ya existe: $target');
     final (exe, args) = switch (kind) {

@@ -25,11 +25,15 @@ class OpenAiClient {
       final req = http.Request('POST', Uri.parse('${_trimSlash(baseUrl)}/chat/completions'))
         ..headers.addAll({'content-type': 'application/json', if (apiKey.isNotEmpty) 'authorization': 'Bearer $apiKey', ...headers})
         ..body = jsonEncode({...body, 'stream': true});
-      final res = await client.send(req).timeout(const Duration(seconds: 90));
+      final res = await client.send(req).timeout(const Duration(seconds: 75), onTimeout: () => throw ApiError(504, 'El proveedor no respondió en 75 s. Revisa tu conexión a internet, la URL, la clave o el modelo.'));
       if (res.statusCode != 200) {
         throw apiErrorFrom(res.statusCode, await res.stream.bytesToString(), res.headers['retry-after']);
       }
-      await for (final line in res.stream.transform(utf8.decoder).transform(const LineSplitter())) {
+      final lines = res.stream.transform(utf8.decoder).transform(const LineSplitter()).timeout(const Duration(seconds: 120), onTimeout: (sink) {
+        sink.addError(ApiError(504, 'El proveedor dejó de enviar datos (120 s sin respuesta).'));
+        sink.close();
+      });
+      await for (final line in lines) {
         if (!line.startsWith('data:')) continue;
         final d = line.substring(5).trim();
         if (d.isEmpty) continue;

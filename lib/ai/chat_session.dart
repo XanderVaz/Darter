@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/app_log.dart';
 import '../state/ide_state.dart';
 import 'chat_tools.dart';
 import 'claude_client.dart';
@@ -55,7 +56,10 @@ class ChatSession extends ChangeNotifier {
   final api = <Map<String, dynamic>>[]; // formato interno = bloques de Anthropic
   final items = <ChatItem>[];
   final toolExtras = <String, dynamic>{}; // datos extra por llamada (p. ej. firmas de pensamiento de Gemini)
-  bool busy = false, loaded = false, consent = false, autoApply = false, loadingModels = false;
+  bool busy = false, loaded = false, consent = false, autoApply = false, loadingModels = false, testing = false;
+  String phase = 'trabajando…';
+  DateTime? _busyAt;
+  Timer? _tick;
   String providerId = 'anthropic';
   String? apiKey;
   String model = '';
@@ -71,6 +75,9 @@ class ChatSession extends ChangeNotifier {
   Timer? _tm;
 
   AiProviderDef get def => providerById(providerId);
+  int get busySeconds => _busyAt == null ? 0 : DateTime.now().difference(_busyAt!).inSeconds;
+  /// Sin proyecto abierto solo se ofrece crear uno; con proyecto, todas las herramientas.
+  List<Map<String, dynamic>> get _toolDefs => s.root == null ? [for (final t in kTools) if (t['name'] == 'create_project') t] : kTools;
   bool get hasKey => apiKey != null && apiKey!.isNotEmpty;
   bool get ready => loaded && baseUrl.isNotEmpty && (def.needsKey ? hasKey : true) && (def.local || consent);
   List<String> get menuModels => <String>{if (model.isNotEmpty) model, ...def.suggested, ...modelList}.toList();
@@ -202,6 +209,59 @@ class ChatSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Envía una petición mínima para comprobar clave, URL y modelo, y muestra el resultado.
+  Future<String> testConnection() async {
+    if (testing) return '';
+    testing = true;
+    notifyListeners();
+    final sw = Stopwatch()..start();
+    String r;
+    try {
+      if (model.trim().isEmpty) {
+        r = '✗ Elige un modelo en el menú «Modelo».';
+      } else {
+        if (def.kind == 'anthropic') {
+          final c = ClaudeClient(apiKey ?? '');
+          await for (final ev in c.stream({
+            'model': model,
+            'max_tokens': 16,
+            'messages': [
+              {'role': 'user', 'content': 'Responde solo: ok'},
+            ],
+          })) {
+            if (ev['type'] == 'message_stop') break;
+          }
+        } else {
+          final c = OpenAiClient(baseUrl, apiKey ?? '', headers: def.headers);
+          await for (final ev in c.stream({
+            'model': model,
+            'messages': [
+              {'role': 'user', 'content': 'Responde solo: ok'},
+            ],
+            def.tokenField: 16,
+          })) {
+            final ch = ev['choices'];
+            if (ch is List && ch.isNotEmpty && (ch.first as Map)['finish_reason'] != null) break;
+          }
+        }
+        r = '✓ Conexión correcta con ${def.name} · $model (${sw.elapsedMilliseconds} ms)';
+      }
+    } on ApiError catch (e) {
+      r = '✗ ${def.name} · $model: ${e.message}';
+    } on SocketException catch (e) {
+      r = '✗ No se pudo conectar con ${def.name} (${e.message}). Revisa internet, la URL o el firewall.';
+    } on TimeoutException {
+      r = '✗ ${def.name} no respondió a tiempo.';
+    } catch (e) {
+      r = '✗ $e';
+    }
+    testing = false;
+    items.add(ChatItem.notice(r));
+    AppLog.write('INFO', 'IA prueba: $r');
+    notifyListeners();
+    return r;
+  }
+
   void newChat() {
     cancel();
     api.clear();
@@ -251,7 +311,7 @@ class ChatSession extends ChangeNotifier {
   }
 
   // ───────── envío y bucle ─────────
-  String _rel(String path) => p.relative(path, from: s.root!).replaceAll('\\', '/');
+  String _rel(String path) => s.root == null ? path : p.relative(path, from: s.root!).replaceAll('\\', '/');
 
   Future<void> send(String text, {bool attachActive = false}) async {
     final t = text.trim();
@@ -263,11 +323,6 @@ class ChatSession extends ChangeNotifier {
     }
     if (model.trim().isEmpty) {
       error = 'Elige un modelo en el menú «Modelo» (puedes usar «Actualizar lista de modelos»).';
-      notifyListeners();
-      return;
-    }
-    if (s.root == null) {
-      error = 'Abre o crea un proyecto primero.';
       notifyListeners();
       return;
     }
@@ -284,11 +339,26 @@ class ChatSession extends ChangeNotifier {
     busy = true;
     _cancel = false;
     error = '';
+    phase = 'conectando…';
+    _busyAt = DateTime.now();
+    _tick?.cancel();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => notifyListeners());
+    AppLog.write('INFO', 'IA ▶ ${def.name} · $model · ${def.kind == 'anthropic' ? 'api.anthropic.com' : baseUrl}');
     notifyListeners();
     try {
       await _runLoop();
     } on ApiError catch (e) {
-      error = e.message + (e.status == 400 && e.message.toLowerCase().contains('tool') ? '\n\nEs posible que este modelo no soporte herramientas (tool calling). Prueba con otro modelo.' : '');
+      error = '${def.name} · $model\n${e.message}${e.status == 400 && e.message.toLowerCase().contains('tool') ? '\n\nEs posible que este modelo no soporte herramientas (tool calling). Prueba con otro modelo.' : ''}';
+      AppLog.write('ERROR', 'IA ✗ ${def.name} · $model · HTTP ${e.status}: ${e.message}');
+    } on SocketException catch (e) {
+      error = 'No se pudo conectar con ${def.name} (${e.message}). Revisa tu conexión a internet, la URL del servicio o un proxy/firewall.';
+      AppLog.write('ERROR', 'IA ✗ conexión: $e');
+    } on HandshakeException catch (e) {
+      error = 'Falló la conexión segura (TLS) con ${def.name}: ${e.message}';
+      AppLog.write('ERROR', 'IA ✗ TLS: $e');
+    } on TimeoutException {
+      error = '${def.name} no respondió a tiempo. Revisa tu conexión, la URL, la clave o el modelo.';
+      AppLog.write('ERROR', 'IA ✗ timeout');
     } catch (e) {
       if (_cancel) {
         items.add(ChatItem.notice('Detenido.'));
@@ -300,6 +370,9 @@ class ChatSession extends ChangeNotifier {
       pending = null;
       _client = null;
       _oclient = null;
+      _tick?.cancel();
+      _tick = null;
+      _busyAt = null;
       notifyListeners();
     }
   }
@@ -370,6 +443,7 @@ class ChatSession extends ChangeNotifier {
     final name = '${b['name']}';
     final input = (b['input'] is Map) ? Map<String, dynamic>.from(b['input'] as Map) : <String, dynamic>{};
     final item = ChatItem.tool(_describe(name, input));
+    phase = 'ejecutando herramientas…';
     items.add(item);
     notifyListeners();
     final r = input.containsKey('_parse_error') ? ToolResult('Los argumentos de la herramienta llegaron incompletos. Inténtalo de nuevo.', isError: true) : await tools.run(name, input, _ask);
@@ -388,11 +462,12 @@ class ChatSession extends ChangeNotifier {
         {'type': 'text', 'text': kSystemPrompt, 'cache_control': {'type': 'ephemeral'}},
         {'type': 'text', 'text': _context()},
       ],
-      'tools': kTools,
+      'tools': _toolDefs,
       'messages': api,
     };
     final client = ClaudeClient(apiKey!);
     _client = client;
+    phase = 'esperando respuesta…';
     final blocks = <int, Map<String, dynamic>>{};
     final jsonBufs = <int, StringBuffer>{};
     var stop = 'end_turn';
@@ -400,6 +475,7 @@ class ChatSession extends ChangeNotifier {
       try {
         await for (final ev in client.stream(body)) {
           if (_cancel) break;
+          phase = 'escribiendo…';
           switch (ev['type']) {
             case 'message_start':
               {
@@ -492,6 +568,7 @@ class ChatSession extends ChangeNotifier {
     final d = def;
     final client = OpenAiClient(baseUrl, apiKey ?? '', headers: d.headers);
     _oclient = client;
+    phase = 'esperando respuesta…';
     final text = StringBuffer();
     final calls = <int, Map<String, dynamic>>{};
     var finish = '';
@@ -499,13 +576,14 @@ class ChatSession extends ChangeNotifier {
       final body = <String, dynamic>{
         'model': model,
         'messages': toOpenAiMessages('$kSystemPrompt\n\n${_context()}', api, toolExtras),
-        'tools': openAiTools(kTools),
+        'tools': openAiTools(_toolDefs),
         d.tokenField: d.maxTokens,
         if (d.usage) 'stream_options': {'include_usage': true},
       };
       try {
         await for (final ev in client.stream(body)) {
           if (_cancel) break;
+          phase = 'escribiendo…';
           final u = ev['usage'];
           if (u is Map) {
             inTok += (u['prompt_tokens'] as num?)?.toInt() ?? 0;
@@ -589,7 +667,9 @@ class ChatSession extends ChangeNotifier {
   /// Contexto dinámico del proyecto (cambia en cada petición).
   String _context() {
     final root = s.root;
-    if (root == null) return 'CONTEXTO ACTUAL\nNo hay ningún proyecto abierto.';
+    if (root == null) {
+      return 'CONTEXTO ACTUAL\nNo hay ningún proyecto abierto. La única herramienta disponible es create_project: úsala si el usuario quiere un proyecto nuevo (pregunta el nombre y el tipo si faltan; puedes indicar la carpeta con location). Si no quiere crear uno, pídele que abra una carpeta desde el menú Archivo.';
+    }
     final b = StringBuffer('CONTEXTO ACTUAL\nProyecto: ${p.basename(root)} (${s.isFlutter ? 'Flutter' : 'Dart'})\nRaíz: $root\n');
     if (s.gitRepo) b.writeln('Rama Git: ${s.gitBranch} · ${s.gitChanges.length} archivos con cambios');
     final cur = s.current;
