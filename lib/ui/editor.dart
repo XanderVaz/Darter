@@ -122,6 +122,10 @@ require(['vs/editor/editor.main'],()=>{
   ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyP,()=>call('dbg','files'));
   ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.Backquote,()=>call('dbg','terminal'));
   ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyO,()=>call('dbg','openfolder'));
+  ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.KeyW,()=>call('dbg','closetab'));
+  ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.PageDown,()=>call('dbg','nexttab'));
+  ed.addCommand(monaco.KeyMod.CtrlCmd|monaco.KeyCode.PageUp,()=>call('dbg','prevtab'));
+  ed.addAction({id:'darter.ask.ai',label:'Preguntar al asistente IA…',keybindings:[monaco.KeyMod.CtrlCmd|monaco.KeyMod.Alt|monaco.KeyCode.KeyI],contextMenuGroupId:'navigation',contextMenuOrder:0.5,run:function(e2){var sel=e2.getSelection();var tx=(sel&&!sel.isEmpty())?e2.getModel().getValueInRange(sel):'';call('dbg','ask:'+tx.slice(0,20000));}});
   const MC={red:'F44336',pink:'E91E63',purple:'9C27B0',deepPurple:'673AB7',indigo:'3F51B5',blue:'2196F3',lightBlue:'03A9F4',cyan:'00BCD4',teal:'009688',green:'4CAF50',lightGreen:'8BC34A',lime:'CDDC39',yellow:'FFEB3B',amber:'FFC107',orange:'FF9800',deepOrange:'FF5722',brown:'795548',grey:'9E9E9E',blueGrey:'607D8B',black:'000000',white:'FFFFFF',redAccent:'FF5252',pinkAccent:'FF4081',purpleAccent:'E040FB',indigoAccent:'536DFE',blueAccent:'448AFF',cyanAccent:'18FFFF',tealAccent:'64FFDA',greenAccent:'69F0AE',amberAccent:'FFD740',orangeAccent:'FFAB40',yellowAccent:'FFFF00'};
   const hex2c=(h,a)=>({red:parseInt(h.slice(0,2),16)/255,green:parseInt(h.slice(2,4),16)/255,blue:parseInt(h.slice(4,6),16)/255,alpha:a});
   monaco.languages.registerColorProvider('dart',{

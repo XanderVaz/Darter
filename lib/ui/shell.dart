@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import '../app_info.dart';
@@ -47,6 +48,8 @@ class _IdeShellState extends State<IdeShell> {
   double sideW = 320;
   bool showChat = false;
   double chatW = 440;
+  double bottomH = 260;
+  bool bottomMax = false;
   IdeState get s => widget.state;
 
   @override
@@ -58,6 +61,14 @@ class _IdeShellState extends State<IdeShell> {
       _visited.add(3);
     });
     s.onOpenResolver = (path) => showMergeResolver(context, s, path);
+    SharedPreferences.getInstance().then((sp) {
+      final v = sp.getDouble('ui.bottomH');
+      if (v != null && mounted) setState(() => bottomH = v.clamp(120.0, 1200.0));
+    });
+    s.onAskFix = (path, line, msg) {
+      if (!showChat) _toggleChat();
+      s.chat.askFix(path, line, msg);
+    };
     s.onShortcut = (k) {
       switch (k) {
         case 'chat':
@@ -70,6 +81,17 @@ class _IdeShellState extends State<IdeShell> {
           _toggleBottom();
         case 'openfolder':
           pickAndOpenFolder(s);
+        case 'closetab':
+          s.closeActive();
+        case 'nexttab':
+          s.cycleTab(1);
+        case 'prevtab':
+          s.cycleTab(-1);
+        default:
+          if (k.startsWith('ask:')) {
+            if (!showChat) _toggleChat();
+            s.chat.askAbout(k.substring(4));
+          }
       }
     };
     WidgetsBinding.instance.addPostFrameCallback((_) => _startupFlow());
@@ -257,6 +279,11 @@ class _IdeShellState extends State<IdeShell> {
               const SingleActivator(LogicalKeyboardKey.keyS, meta: true): s.save,
               const SingleActivator(LogicalKeyboardKey.backquote, control: true): _toggleBottom,
               const SingleActivator(LogicalKeyboardKey.keyL, control: true, shift: true): _toggleChat,
+              const SingleActivator(LogicalKeyboardKey.keyW, control: true): s.closeActive,
+              const SingleActivator(LogicalKeyboardKey.tab, control: true): () => s.cycleTab(1),
+              const SingleActivator(LogicalKeyboardKey.tab, control: true, shift: true): () => s.cycleTab(-1),
+              const SingleActivator(LogicalKeyboardKey.pageDown, control: true): () => s.cycleTab(1),
+              const SingleActivator(LogicalKeyboardKey.pageUp, control: true): () => s.cycleTab(-1),
               const SingleActivator(LogicalKeyboardKey.keyO, control: true): () => pickAndOpenFolder(s),
               const SingleActivator(LogicalKeyboardKey.keyP, control: true): () => _palette(false),
               const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): () => _palette(true),
@@ -286,10 +313,33 @@ class _IdeShellState extends State<IdeShell> {
                         ),
                       ),
                       Expanded(
-                        child: Column(children: [
-                          Expanded(child: EditorArea(s)),
-                          if (showBottom) SizedBox(height: 260, child: BottomPanel(s, onClose: _toggleBottom)),
-                        ]),
+                        child: LayoutBuilder(builder: (context, box) {
+                          final maxH = math.max(120.0, box.maxHeight - 90);
+                          final h = bottomMax ? maxH : bottomH.clamp(120.0, maxH);
+                          return Column(children: [
+                            Expanded(child: EditorArea(s)),
+                            if (showBottom) ...[
+                              MouseRegion(
+                                cursor: SystemMouseCursors.resizeRow,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onVerticalDragUpdate: (d) => setState(() {
+                                    final base = bottomMax ? maxH : bottomH;
+                                    bottomMax = false;
+                                    bottomH = (base - d.delta.dy).clamp(120.0, maxH);
+                                  }),
+                                  onVerticalDragEnd: (_) => SharedPreferences.getInstance().then((sp) => sp.setDouble('ui.bottomH', bottomH)),
+                                  onDoubleTap: () => setState(() => bottomMax = !bottomMax),
+                                  child: Container(height: 6, color: t.border),
+                                ),
+                              ),
+                              SizedBox(
+                                height: h,
+                                child: BottomPanel(s, onClose: _toggleBottom, maximized: bottomMax, onToggleMax: () => setState(() => bottomMax = !bottomMax)),
+                              ),
+                            ],
+                          ]);
+                        }),
                       ),
                       if (showChat) ...[
                         MouseRegion(

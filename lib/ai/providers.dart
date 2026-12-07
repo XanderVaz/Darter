@@ -17,10 +17,13 @@ class AiProviderDef {
     this.usage = false,
     this.tokenField = 'max_tokens',
     this.headers = const {},
+    this.minGapMs = 0,
+    this.supportsEffort = false,
+    this.ctxChars = 150000,
   });
   final String id, name, kind, baseUrl, defaultModel, keyUrl, keyPrefix, note, tokenField;
-  final bool needsKey, editableUrl, local, usage;
-  final int maxTokens;
+  final bool needsKey, editableUrl, local, usage, supportsEffort;
+  final int maxTokens, minGapMs, ctxChars;
   final List<String> suggested;
   final Map<String, String> headers;
 }
@@ -36,6 +39,7 @@ const kProviders = <AiProviderDef>[
     keyPrefix: 'sk-ant-',
     keyUrl: 'https://console.anthropic.com/settings/keys',
     maxTokens: 16000,
+    ctxChars: 500000,
     note: 'Se conecta con una API key de la consola de Anthropic, no con tu cuenta de claude.ai: Anthropic no permite que las apps de terceros usen el inicio de sesión de los planes Free, Pro o Max. La API key se paga por uso, aparte de tu suscripción.',
   ),
   AiProviderDef(
@@ -43,11 +47,14 @@ const kProviders = <AiProviderDef>[
     name: 'Google Gemini',
     kind: 'openai',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-3.8-flash',
-    suggested: ['gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'],
+    defaultModel: 'gemini-3.7-flash',
+    suggested: ['gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
     keyPrefix: 'AIza',
     keyUrl: 'https://aistudio.google.com/apikey',
-    note: 'Usa el endpoint compatible con OpenAI de la Gemini API. Crea la clave en Google AI Studio; algunos modelos tienen una capa gratuita con límites (revisa sus condiciones).',
+    maxTokens: 16000,
+    minGapMs: 2500,
+    supportsEffort: true,
+    note: 'Usa el endpoint compatible con OpenAI de la Gemini API. Crea la clave en Google AI Studio; algunos modelos tienen una capa gratuita con límites (revisa sus condiciones). Consejo: usa un modelo «flash» o «flash-lite» con el razonamiento rápido (menú ⋮); si aparece un límite de uso (429), el chat espera y reintenta solo.',
   ),
   AiProviderDef(
     id: 'qwen',
@@ -144,6 +151,7 @@ const kProviders = <AiProviderDef>[
     suggested: ['qwen3', 'llama3.1', 'qwen2.5-coder'],
     needsKey: false,
     local: true,
+    ctxChars: 40000,
     editableUrl: true,
     note: 'Corre modelos en tu propio equipo, sin enviar nada a internet. Inicia Ollama (ollama serve) y descarga un modelo que soporte herramientas (tool calling).',
   ),
@@ -155,6 +163,7 @@ const kProviders = <AiProviderDef>[
     defaultModel: 'local-model',
     needsKey: false,
     local: true,
+    ctxChars: 40000,
     editableUrl: true,
     note: 'Inicia el servidor local de LM Studio, carga un modelo con soporte de herramientas y usa «Actualizar lista de modelos».',
   ),

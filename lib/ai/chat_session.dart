@@ -26,7 +26,8 @@ REGLAS
 7. No pidas ni reveles secretos (claves, contraseñas, tokens). Los archivos sensibles están bloqueados.
 8. Para crear un proyecto nuevo usa create_project; después construye lo que se pidió dentro de él con las herramientas.
 9. Responde en el idioma del usuario (por defecto español), de forma concisa: explica qué hiciste y por qué, sin repetir el código completo que ya escribiste en archivos.
-10. Si algo es ambiguo, o el cambio es grande o arriesgado, propón primero un plan breve y pregunta antes de ejecutarlo.''';
+10. Si algo es ambiguo, o el cambio es grande o arriesgado, propón primero un plan breve y pregunta antes de ejecutarlo.
+11. Eficiencia: cada paso es una petición con límite de uso. Agrupa: si necesitas varios archivos, pide todas las lecturas a la vez (varias llamadas a herramientas en una sola respuesta). No uses list_files para lo que ya aparece en la estructura del contexto. Evita pasos innecesarios y respuestas largas.''';
 
 class ChatItem {
   ChatItem(this.role, this.text, {this.error = false, this.action});
@@ -58,6 +59,10 @@ class ChatSession extends ChangeNotifier {
   final toolExtras = <String, dynamic>{}; // datos extra por llamada (p. ej. firmas de pensamiento de Gemini)
   bool busy = false, loaded = false, consent = false, autoApply = false, loadingModels = false, testing = false;
   String phase = 'trabajando…';
+  String effort = 'low';
+  String? draft;
+  bool draftAttach = false;
+  DateTime? _lastReq;
   DateTime? _busyAt;
   Timer? _tick;
   String providerId = 'anthropic';
@@ -84,11 +89,16 @@ class ChatSession extends ChangeNotifier {
 
   void _onState() {
     if (s.root != _lastRoot) {
+      final old = _lastRoot;
       _lastRoot = s.root;
-      if (items.isNotEmpty) {
+      if (busy) {
+        // p. ej. el asistente acaba de crear un proyecto: la conversación continúa en él
         items.add(ChatItem.notice(s.root == null ? 'Proyecto cerrado' : 'Proyecto activo: ${p.basename(s.root!)}'));
-        notifyListeners();
+      } else {
+        _saveHistory(old);
+        _loadHistory(s.root);
       }
+      notifyListeners();
     }
   }
 
@@ -108,6 +118,7 @@ class ChatSession extends ChangeNotifier {
     if (kProviders.every((x) => x.id != providerId)) providerId = 'anthropic';
     autoApply = sp.getBool('ai.autoApply') ?? false;
     await _loadProvider(sp);
+    _loadHistory(s.root);
     loaded = true;
     notifyListeners();
   }
@@ -119,6 +130,7 @@ class ChatSession extends ChangeNotifier {
     baseUrl = sp.getString('ai.baseUrl.$id') ?? def.baseUrl;
     consent = sp.getBool('ai.consent.$id') ?? (id == 'anthropic' ? (sp.getBool('ai.consent') ?? false) : false);
     apiKey = await SecretStore.load(id);
+    effort = sp.getString('ai.effort.$id') ?? 'low';
     modelList = [];
     error = '';
   }
@@ -190,7 +202,46 @@ class ChatSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> fetchModels() async {
+  Future<void> setEffort(String v) async {
+    effort = v;
+    (await SharedPreferences.getInstance()).setString('ai.effort.$providerId', v);
+    notifyListeners();
+  }
+
+  void clearError() {
+    error = '';
+    notifyListeners();
+  }
+
+  /// Si el modelo actual no existe en la cuenta, elige uno disponible (el más reciente «flash» en Gemini).
+  Future<void> autoPickModel() async {
+    if (modelList.isEmpty || modelList.contains(model)) return;
+    String? best;
+    for (final m in def.suggested) {
+      if (modelList.contains(m)) {
+        best = m;
+        break;
+      }
+    }
+    if (best == null && providerId == 'gemini') {
+      var v = -1.0;
+      for (final m in modelList) {
+        final mt = RegExp(r'^gemini-(\d+(?:\.\d+)?)-flash$').firstMatch(m);
+        final x = mt == null ? null : double.tryParse(mt.group(1)!);
+        if (x != null && x > v) {
+          v = x;
+          best = m;
+        }
+      }
+    }
+    if (best != null) {
+      await setModel(best);
+      items.add(ChatItem.notice('Modelo ajustado a «$best»: el anterior no está disponible en tu cuenta.'));
+      notifyListeners();
+    }
+  }
+
+  Future<void> fetchModels({bool silent = false}) async {
     if (loadingModels) return;
     loadingModels = true;
     error = '';
@@ -199,11 +250,11 @@ class ChatSession extends ChangeNotifier {
       final ids = def.kind == 'anthropic' ? await ClaudeClient.listModels(apiKey ?? '') : await OpenAiClient.listModels(baseUrl, apiKey ?? '', headers: def.headers);
       final bad = RegExp(r'embed|whisper|tts|dall-e|moderation|image|audio|realtime|transcribe|rerank', caseSensitive: false);
       modelList = ids.where((m) => !bad.hasMatch(m)).toList();
-      if (modelList.isEmpty) error = 'El proveedor no devolvió modelos.';
+      if (modelList.isEmpty && !silent) error = 'El proveedor no devolvió modelos.';
     } on ApiError catch (e) {
-      error = e.message;
+      if (!silent) error = e.message;
     } catch (e) {
-      error = 'No se pudo obtener la lista de modelos: $e';
+      if (!silent) error = 'No se pudo obtener la lista de modelos: $e';
     }
     loadingModels = false;
     notifyListeners();
@@ -269,6 +320,7 @@ class ChatSession extends ChangeNotifier {
     toolExtras.clear();
     error = '';
     inTok = outTok = cacheTok = 0;
+    _saveHistory();
     notifyListeners();
   }
 
@@ -336,6 +388,16 @@ class ChatSession extends ChangeNotifier {
     }
     items.add(ChatItem.user(label));
     api.add({'role': 'user', 'content': content});
+    await _run();
+  }
+
+  /// Repite la última petición que falló (sin duplicar tu mensaje).
+  Future<void> retryLast() async {
+    if (busy || api.isEmpty || api.last['role'] != 'user') return;
+    await _run();
+  }
+
+  Future<void> _run() async {
     busy = true;
     _cancel = false;
     error = '';
@@ -373,6 +435,7 @@ class ChatSession extends ChangeNotifier {
       _tick?.cancel();
       _tick = null;
       _busyAt = null;
+      _saveHistory();
       notifyListeners();
     }
   }
@@ -381,6 +444,8 @@ class ChatSession extends ChangeNotifier {
     for (var turn = 0; turn < 30; turn++) {
       if (_cancel) return;
       _compact();
+      await _pace();
+      if (_cancel) return;
       final item = ChatItem.assistant();
       items.add(item);
       notifyListeners();
@@ -404,7 +469,10 @@ class ChatSession extends ChangeNotifier {
           continue;
         }
         final out = await _execTool(b);
-        results.add({'type': 'tool_result', 'tool_use_id': b['id'], 'content': out.text.isEmpty ? '(sin salida)' : out.text, if (out.isError) 'is_error': true});
+        final cap = def.kind == 'anthropic' ? 40000 : 15000;
+        var txt = out.text.isEmpty ? '(sin salida)' : out.text;
+        if (txt.length > cap) txt = '${txt.substring(0, cap)}\n[… recortado: ${txt.length - cap} caracteres más …]';
+        results.add({'type': 'tool_result', 'tool_use_id': b['id'], 'content': txt, if (out.isError) 'is_error': true});
       }
       api.add({'role': 'user', 'content': results});
     }
@@ -536,15 +604,15 @@ class ChatSession extends ChangeNotifier {
         }
         break;
       } on ApiError catch (e) {
-        if (e.retryable && attempt < 3 && !_cancel) {
-          final wait = e.retryAfter ?? (2 << attempt);
-          items.add(ChatItem.notice('Servicio ocupado (${e.status}). Reintentando en ${wait}s…'));
+        if (e.retryable && attempt < 5 && !_cancel) {
+          final wait = math.min(60, e.retryAfter ?? (3 << attempt));
+          items.add(ChatItem.notice('Servicio ocupado o límite de uso (${e.status}). Reintento ${attempt + 1}/5 en $wait s…'));
           notifyListeners();
           blocks.clear();
           jsonBufs.clear();
           item.text = '';
           stop = 'end_turn';
-          await Future.delayed(Duration(seconds: wait));
+          await _countdown(wait);
           continue;
         }
         rethrow;
@@ -578,6 +646,7 @@ class ChatSession extends ChangeNotifier {
         'messages': toOpenAiMessages('$kSystemPrompt\n\n${_context()}', api, toolExtras),
         'tools': openAiTools(_toolDefs),
         d.tokenField: d.maxTokens,
+        if (d.supportsEffort && effort != 'default') 'reasoning_effort': effort,
         if (d.usage) 'stream_options': {'include_usage': true},
       };
       try {
@@ -626,15 +695,15 @@ class ChatSession extends ChangeNotifier {
         }
         break;
       } on ApiError catch (e) {
-        if (e.retryable && attempt < 3 && !_cancel) {
-          final wait = e.retryAfter ?? (2 << attempt);
-          items.add(ChatItem.notice('Servicio ocupado (${e.status}). Reintentando en ${wait}s…'));
+        if (e.retryable && attempt < 5 && !_cancel) {
+          final wait = math.min(60, e.retryAfter ?? (3 << attempt));
+          items.add(ChatItem.notice('Servicio ocupado o límite de uso (${e.status}). Reintento ${attempt + 1}/5 en $wait s…'));
           notifyListeners();
           text.clear();
           calls.clear();
           item.text = '';
           finish = '';
-          await Future.delayed(Duration(seconds: wait));
+          await _countdown(wait);
           continue;
         }
         rethrow;
@@ -686,26 +755,186 @@ class ChatSession extends ChangeNotifier {
     }
     b.writeln('Analizador: $e errores, $w avisos');
     try {
-      b.writeln('\npubspec.yaml (inicio):\n${File(p.join(root, 'pubspec.yaml')).readAsLinesSync().take(70).join('\n')}');
+      b.writeln('\npubspec.yaml (inicio):\n${File(p.join(root, 'pubspec.yaml')).readAsLinesSync().take(45).join('\n')}');
     } catch (_) {}
-    b.writeln('\nEstructura (2 niveles):\n${tools.treeText(2, 120)}');
+    b.writeln('\nEstructura (2 niveles):\n${tools.treeText(2, 80)}');
     return b.toString();
   }
 
-  /// Si la conversación crece demasiado, resume los resultados antiguos de herramientas.
+  /// Mantiene la conversación ligera: acorta resultados antiguos y, si hace falta, descarta los turnos más viejos.
   void _compact() {
-    var size = 0;
-    for (final m in api) {
-      size += jsonEncode(m).length;
+    final limit = def.ctxChars;
+    int size() {
+      var n = 0;
+      for (final m in api) {
+        n += jsonEncode(m).length;
+      }
+      return n;
     }
-    if (size < 500000) return;
-    for (var i = 0; i < api.length - 10; i++) {
+
+    if (size() < limit) return;
+    for (var i = 0; i < api.length - 6; i++) {
       final c = api[i]['content'];
       if (api[i]['role'] == 'user' && c is List) {
         for (final b in c) {
-          if (b is Map && b['type'] == 'tool_result') b['content'] = '[contenido antiguo omitido para ahorrar contexto]';
+          if (b is Map && b['type'] == 'tool_result') {
+            final t = '${b['content']}';
+            if (t.length > 300) b['content'] = '${t.substring(0, 300)}\n[… resultado antiguo recortado …]';
+          }
         }
       }
+    }
+    var dropped = false;
+    while (size() > limit) {
+      final next = api.indexWhere((m) => m['role'] == 'user' && m['content'] is String, 1);
+      if (next < 0) break;
+      api.removeRange(0, next);
+      dropped = true;
+    }
+    if (dropped) items.add(ChatItem.notice('Se descartó parte del historial antiguo para mantener la conversación ligera.'));
+  }
+
+  /// Pregunta puntual sin herramientas ni historial (p. ej. mensajes de commit).
+  Future<String> oneShot(String system, String user, {int maxTokens = 400}) async {
+    if (!ready) throw ApiError(0, 'Configura primero un proveedor de IA en el chat (botón ✨).');
+    final buf = StringBuffer();
+    if (def.kind == 'anthropic') {
+      final c = ClaudeClient(apiKey ?? '');
+      await for (final ev in c.stream({
+        'model': model,
+        'max_tokens': maxTokens,
+        'system': system,
+        'messages': [
+          {'role': 'user', 'content': user},
+        ],
+      })) {
+        if (ev['type'] == 'content_block_delta') {
+          final d = ev['delta'];
+          if (d is Map && d['type'] == 'text_delta') buf.write(d['text']);
+        }
+      }
+    } else {
+      final c = OpenAiClient(baseUrl, apiKey ?? '', headers: def.headers);
+      await for (final ev in c.stream({
+        'model': model,
+        'messages': [
+          {'role': 'system', 'content': system},
+          {'role': 'user', 'content': user},
+        ],
+        def.tokenField: def.supportsEffort ? math.max(maxTokens, 2000) : maxTokens,
+        if (def.supportsEffort) 'reasoning_effort': 'low',
+      })) {
+        final ch = ev['choices'];
+        if (ch is List && ch.isNotEmpty) {
+          final dl = (ch.first as Map)['delta'];
+          if (dl is Map && dl['content'] is String) buf.write(dl['content']);
+        }
+      }
+    }
+    return buf.toString().replaceAll(RegExp(r'^```\w*\s*|\s*```$'), '').trim();
+  }
+
+  /// Prepara en el chat la petición de corregir un problema del analizador.
+  void askFix(String path, int line, String message) {
+    draft = 'Corrige este problema del analizador en ${_rel(path)} (línea $line): $message\nHaz el cambio mínimo y comprueba el resultado con get_diagnostics.';
+    draftAttach = false;
+    notifyListeners();
+  }
+
+  /// Separa las peticiones para no superar el límite por minuto de los planes gratuitos.
+  Future<void> _pace() async {
+    final gap = def.minGapMs;
+    if (gap > 0 && _lastReq != null) {
+      final wait = gap - DateTime.now().difference(_lastReq!).inMilliseconds;
+      if (wait > 0) {
+        phase = 'respetando el límite de peticiones…';
+        notifyListeners();
+        await Future.delayed(Duration(milliseconds: wait));
+      }
+    }
+    _lastReq = DateTime.now();
+  }
+
+  Future<void> _countdown(int secs) async {
+    for (var left = secs; left > 0 && !_cancel; left--) {
+      phase = 'límite de uso: reintentando en $left s…';
+      notifyListeners();
+      await Future.delayed(const Duration(seconds: 1));
+    }
+  }
+
+  /// Prepara una pregunta sobre el código seleccionado (la envía el usuario desde el panel).
+  void askAbout(String selection) {
+    final cur = s.current;
+    final f = cur == null ? '' : _rel(cur.path);
+    if (selection.trim().isEmpty) {
+      draft = 'Revisa el archivo activo${f.isEmpty ? '' : ' ($f)'} y dime qué mejorarías: ';
+      draftAttach = true;
+    } else {
+      final lang = (cur != null && cur.path.endsWith('.dart')) ? 'dart' : '';
+      draft = 'Sobre este código de $f:\n```$lang\n$selection\n```\n';
+      draftAttach = false;
+    }
+    notifyListeners();
+  }
+
+  // ───────── historial por proyecto ─────────
+  String _histPath(String root) {
+    var h = 0x811c9dc5;
+    for (final c in root.toLowerCase().codeUnits) {
+      h ^= c;
+      h = (h * 0x01000193) & 0xFFFFFFFF;
+    }
+    return p.join(p.dirname(AppLog.dirPath()), 'chats', '${h.toRadixString(16)}.json');
+  }
+
+  void _saveHistory([String? root]) {
+    final r = root ?? s.root;
+    if (r == null) return;
+    try {
+      final f = File(_histPath(r));
+      if (items.isEmpty) {
+        if (f.existsSync()) f.deleteSync();
+        return;
+      }
+      final keepApi = jsonEncode(api).length < 400000;
+      final data = {
+        'v': 1,
+        'items': [
+          for (final it in items)
+            if (it.role != 'approval' && it.role != 'notice') {'r': it.role, 't': it.text, 'e': it.error},
+        ],
+        if (keepApi) 'api': api,
+      };
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(jsonEncode(data));
+    } catch (_) {}
+  }
+
+  void _loadHistory(String? root) {
+    items.clear();
+    api.clear();
+    toolExtras.clear();
+    if (root == null) return;
+    try {
+      final f = File(_histPath(root));
+      if (!f.existsSync()) return;
+      final j = jsonDecode(f.readAsStringSync()) as Map;
+      for (final it in (j['items'] as List)) {
+        final m = it as Map;
+        items.add(ChatItem('${m['r']}', '${m['t']}', error: m['e'] == true));
+      }
+      final a = j['api'];
+      if (a is List) {
+        for (final m in a) {
+          api.add(Map<String, dynamic>.from(m as Map));
+        }
+      } else if (items.isNotEmpty) {
+        items.add(ChatItem.notice('Historial restaurado sin el contexto anterior (era muy grande).'));
+      }
+    } catch (_) {
+      items.clear();
+      api.clear();
     }
   }
 }

@@ -51,3 +51,12 @@ GitHub → Releases → *Draft a new release* con la etiqueta `v1.0.1`.
 - Windows SmartScreen avisará de "editor desconocido" hasta que firmes el `.exe` con un certificado de firma de código.
 - Mantén `version:` de `pubspec.yaml` igual a la versión publicada (la usa el recurso de versión del `.exe`).
 - Decide tu licencia (`kLicenseName`) y añade un archivo `LICENSE` al repositorio.
+
+## 8. Firma digital (recomendado)
+Sin firmar, Windows mostrará "Editor desconocido". Guía completa, opciones y precios: `distribution/signing/SIGNING.md`.
+Resumen: define la variable `SIGNING_PROVIDER=azure` en GitHub y el flujo firma el .exe y el instalador;
+o firma a mano con `distribution/signing/sign-local.ps1`. Después define `kExpectedSigner` en `lib/app_info.dart`
+para que el actualizador solo acepte archivos con tu firma.
+
+## 9. Linux
+El mismo flujo compila Linux (`.tar.gz`). Detalles y alternativas (WSL2, VM): `distribution/LINUX.md`.

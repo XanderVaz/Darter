@@ -1,0 +1,5 @@
+{
+  "Endpoint": "https://eus.codesigning.azure.net",
+  "CodeSigningAccountName": "TU-CUENTA-DE-FIRMA",
+  "CertificateProfileName": "TU-PERFIL-DE-CERTIFICADO"
+}

@@ -37,16 +37,32 @@ class _ChatPanelState extends State<ChatPanel> {
   void initState() {
     super.initState();
     chat.init();
+    chat.addListener(_takeDraft);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _takeDraft());
   }
 
   @override
   void dispose() {
+    chat.removeListener(_takeDraft);
     _in.dispose();
     _key.dispose();
     _url.dispose();
     _scroll.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  /// Texto preparado desde el editor («Preguntar al asistente IA…»).
+  void _takeDraft() {
+    final d = chat.draft;
+    if (d == null || !mounted) return;
+    chat.draft = null;
+    setState(() {
+      _in.text = d;
+      _in.selection = TextSelection.collapsed(offset: d.length);
+      _attach = chat.draftAttach && s.current != null;
+    });
+    _focus.requestFocus();
   }
 
   void _toBottom() => WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -67,11 +83,17 @@ class _ChatPanelState extends State<ChatPanel> {
     setState(() => _keyErr = err ?? '');
     if (err == null) {
       _key.clear();
+      await chat.fetchModels(silent: true);
+      await chat.autoPickModel();
       chat.testConnection();
     }
   }
 
   Future<void> _menu(String v) async {
+    if (v.startsWith('eff:')) {
+      chat.setEffort(v.substring(4));
+      return;
+    }
     switch (v) {
       case 'auto':
         chat.setAutoApply(!chat.autoApply);
@@ -139,6 +161,12 @@ class _ChatPanelState extends State<ChatPanel> {
                 const PopupMenuItem(value: 'undo', child: Text('Deshacer el último cambio del asistente')),
                 const PopupMenuItem(value: 'new', child: Text('Nuevo chat')),
                 PopupMenuItem(value: 'test', child: Text(chat.testing ? 'Probando conexión…' : 'Probar la conexión')),
+                if (chat.def.supportsEffort) ...[
+                  const PopupMenuDivider(),
+                  CheckedPopupMenuItem(value: 'eff:low', checked: chat.effort == 'low', child: const Text('Razonamiento rápido (recomendado)')),
+                  CheckedPopupMenuItem(value: 'eff:default', checked: chat.effort == 'default', child: const Text('Razonamiento normal')),
+                  CheckedPopupMenuItem(value: 'eff:high', checked: chat.effort == 'high', child: const Text('Razonamiento profundo (más lento)')),
+                ],
                 const PopupMenuDivider(),
                 if (chat.def.editableUrl) const PopupMenuItem(value: 'url', child: Text('Cambiar la URL del servidor…')),
                 if (chat.def.needsKey) const PopupMenuItem(value: 'key', child: Text('Borrar la API key de este proveedor…')),
@@ -466,7 +494,18 @@ class _ChatPanelState extends State<ChatPanel> {
         decoration: BoxDecoration(border: Border(top: BorderSide(color: t.border))),
         child: Column(children: [
           if (chat.error.isNotEmpty)
-            Padding(padding: const EdgeInsets.only(bottom: 6), child: Align(alignment: Alignment.centerLeft, child: SelectableText(chat.error, style: const TextStyle(fontSize: 12, color: Colors.amber)))),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SelectableText(chat.error, style: const TextStyle(fontSize: 12, color: Colors.amber)),
+                if (!chat.busy)
+                  Wrap(spacing: 4, children: [
+                    TextButton.icon(onPressed: chat.retryLast, icon: const Icon(Icons.refresh, size: 15), label: const Text('Reintentar')),
+                    TextButton.icon(onPressed: chat.testConnection, icon: const Icon(Icons.network_check, size: 15), label: const Text('Probar conexión')),
+                    TextButton(onPressed: chat.clearError, child: const Text('Descartar')),
+                  ]),
+              ]),
+            ),
           Row(children: [
             FilterChip(
               avatar: const Icon(Icons.attach_file, size: 14),

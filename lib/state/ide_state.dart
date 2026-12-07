@@ -476,6 +476,20 @@ class IdeState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void cycleTab(int d) {
+    if (docs.length < 2) return;
+    setActive((active + d + docs.length) % docs.length);
+  }
+
+  void closeActive() {
+    if (active < 0 || active >= docs.length) return;
+    if (docs[active].dirty) {
+      info('Hay cambios sin guardar: guarda con Ctrl+S o cierra la pestaña con la X.');
+      return;
+    }
+    closeDoc(active);
+  }
+
   void markDirty(String path) {
     final d = _doc(path);
     if (d != null && !d.dirty) {
@@ -692,6 +706,15 @@ class IdeState extends ChangeNotifier {
       _add('git no disponible: $e');
       return null;
     }
+  }
+
+  /// Resumen y diff de los cambios preparados (staged), recortado para enviarlo a la IA.
+  Future<String> gitStagedDiff() async {
+    final stat = await _git(['diff', '--cached', '--stat']);
+    final diff = await _git(['diff', '--cached', '--no-color', '-U1']);
+    var t = '${stat?.stdout ?? ''}\n${diff?.stdout ?? ''}';
+    if (t.length > 14000) t = '${t.substring(0, 14000)}\n[… recortado …]';
+    return t;
   }
 
   Future<void> refreshGit() async {
@@ -2517,6 +2540,7 @@ class IdeState extends ChangeNotifier {
 
   // ---------- Chat con IA ----------
   void Function(String name)? onShortcut;
+  void Function(String path, int line, String message)? onAskFix;
   late final ChatSession chat = ChatSession(this);
 
   // ---------- Editor: reinicio y diagnóstico ----------

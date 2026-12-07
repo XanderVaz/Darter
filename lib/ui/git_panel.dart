@@ -17,6 +17,31 @@ class GitPanel extends StatefulWidget {
 class _GitPanelState extends State<GitPanel> {
   final _msg = TextEditingController();
   IdeState get s => widget.s;
+  bool _gen = false;
+
+  Future<void> _genMsg() async {
+    if (_gen) return;
+    if (!s.chat.ready) {
+      s.info('Configura primero un proveedor de IA en el chat (botón ✨).');
+      return;
+    }
+    setState(() => _gen = true);
+    try {
+      final diff = await s.gitStagedDiff();
+      if (diff.trim().isEmpty) {
+        s.info('No hay cambios preparados (staged).');
+      } else {
+        final m = await s.chat.oneShot(
+          'Eres un asistente que escribe mensajes de commit de Git. Responde SOLO con el mensaje, sin comillas ni explicaciones: una primera línea de máximo 72 caracteres en español, en formato Conventional Commits (feat:, fix:, refactor:, docs:, chore:…) y, si hace falta, una línea en blanco y 1 a 3 viñetas breves.',
+          'Cambios preparados:\n$diff',
+        );
+        if (m.isNotEmpty) _msg.text = m;
+      }
+    } catch (e) {
+      s.info('No se pudo generar el mensaje: $e');
+    }
+    if (mounted) setState(() => _gen = false);
+  }
 
   @override
   void initState() {
@@ -286,7 +311,12 @@ class _GitPanelState extends State<GitPanel> {
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Column(children: [
-          TextField(controller: _msg, minLines: 2, maxLines: 4, onChanged: (_) => setState(() {}), decoration: const InputDecoration(hintText: 'Mensaje del commit')),
+          TextField(controller: _msg, minLines: 2, maxLines: 4, onChanged: (_) => setState(() {}), decoration: InputDecoration(
+            hintText: 'Mensaje del commit',
+            suffixIcon: _gen
+                ? const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)))
+                : IconButton(tooltip: 'Generar el mensaje con IA', icon: const Icon(Icons.auto_awesome, size: 18), onPressed: _genMsg),
+          )),
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,

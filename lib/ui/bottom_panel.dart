@@ -9,9 +9,11 @@ import '../theme/ide_theme.dart';
 import 'common.dart';
 
 class BottomPanel extends StatefulWidget {
-  const BottomPanel(this.s, {super.key, required this.onClose});
+  const BottomPanel(this.s, {super.key, required this.onClose, this.maximized = false, this.onToggleMax});
   final IdeState s;
   final VoidCallback onClose;
+  final bool maximized;
+  final VoidCallback? onToggleMax;
   @override
   State<BottomPanel> createState() => _BottomPanelState();
 }
@@ -24,10 +26,29 @@ class _BottomPanelState extends State<BottomPanel> {
   final _focus = FocusNode();
   bool onlyErrors = false;
   int _hi = 0;
+  bool _follow = true; // sigue el final de la salida solo si estás abajo
+  bool _showAll = false;
+  static const _tail = 2500; // líneas que se dibujan a la vez (el resto se puede mostrar con un botón)
+  final _spanCache = <String, TextSpan>{};
+  String _cacheSig = '';
   IdeState get s => widget.s;
 
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(() {
+      if (_scroll.hasClients) {
+        final pos = _scroll.position;
+        _follow = pos.maxScrollExtent - pos.pixels < 48;
+      }
+    });
+  }
+
   Widget _tabBtn(String label, int i, IdeTheme t, {int badge = 0, VoidCallback? onClose}) => InkWell(
-        onTap: () => setState(() => tab = i),
+        onTap: () => setState(() {
+          tab = i;
+          _follow = true;
+        }),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           alignment: Alignment.center,
@@ -81,7 +102,13 @@ class _BottomPanelState extends State<BottomPanel> {
                     s.addTerminal();
                     setState(() => tab = 1 + s.terminals.length);
                   }),
+                  iconBtn(Icons.copy_all, 'Copiar todo el contenido', _copyAll),
+                  iconBtn(Icons.vertical_align_bottom, 'Ir al final', () {
+                    _follow = true;
+                    _toBottom();
+                  }),
                   iconBtn(Icons.delete_outline, 'Limpiar', () => ts != null ? ts.clear() : s.clearLog()),
+                  iconBtn(widget.maximized ? Icons.close_fullscreen : Icons.open_in_full, widget.maximized ? 'Restaurar tamaño' : 'Maximizar panel (doble clic en la barra divisoria)', widget.onToggleMax ?? () {}),
                   iconBtn(Icons.close, 'Cerrar panel', widget.onClose),
                 ]),
               ),
@@ -127,8 +154,72 @@ class _BottomPanelState extends State<BottomPanel> {
   }
 
   void _toBottom() => WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        if (_follow && _scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
       });
+
+  List<String> _filteredLog() {
+    final f = _filter.text.toLowerCase();
+    return s.log.where((l) => (f.isEmpty || l.toLowerCase().contains(f)) && (!onlyErrors || _isErr(l))).toList();
+  }
+
+  /// Copia al portapapeles todo el contenido de la pestaña activa (sin códigos de color).
+  void _copyAll() {
+    List<String> lines;
+    if (tab == 0) {
+      lines = _filteredLog().map(stripAnsi).toList();
+    } else if (tab == 1) {
+      final all = s.diags.values.expand((e) => e).toList()..sort((a, b) => a.severity != b.severity ? a.severity.compareTo(b.severity) : a.path.compareTo(b.path));
+      lines = [for (final d in all) '${s.root == null ? d.path : p.relative(d.path, from: s.root!)}:${d.line + 1}:${d.col + 1}  ${d.message}'];
+    } else if (tab - 2 < s.terminals.length) {
+      lines = s.terminals[tab - 2].lines.map(stripAnsi).toList();
+    } else {
+      lines = const [];
+    }
+    Clipboard.setData(ClipboardData(text: lines.join('\n')));
+    s.info(lines.isEmpty ? 'No hay nada que copiar.' : 'Copiadas ${lines.length} líneas.');
+  }
+
+  /// Todo el texto en un único bloque seleccionable: arrastra, Ctrl+A y Ctrl+C funcionan entre líneas.
+  Widget _lines(List<String> lines, IdeTheme t, {Key? key}) {
+    final sig = '${t.text}${t.accent}';
+    if (_cacheSig != sig || _spanCache.length > 8000) {
+      _spanCache.clear();
+      _cacheSig = sig;
+    }
+    final hidden = (!_showAll && lines.length > _tail) ? lines.length - _tail : 0;
+    final shown = hidden > 0 ? lines.sublist(hidden) : lines;
+    final kids = <InlineSpan>[];
+    for (var i = 0; i < shown.length; i++) {
+      final l = shown[i];
+      kids.add(_spanCache.putIfAbsent(l, () => _line(l, t)));
+      if (i < shown.length - 1) kids.add(const TextSpan(text: '\n'));
+    }
+    return Scrollbar(
+      controller: _scroll,
+      child: SingleChildScrollView(
+        key: key,
+        controller: _scroll,
+        padding: const EdgeInsets.all(8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (hidden > 0)
+            TextButton.icon(
+              onPressed: () => setState(() => _showAll = true),
+              icon: const Icon(Icons.unfold_more, size: 16),
+              label: Text('Mostrar $hidden líneas anteriores'),
+            ),
+          SizedBox(
+            width: double.infinity,
+            child: SelectionArea(
+              child: Text.rich(TextSpan(
+                style: TextStyle(fontFamily: 'Consolas', fontFamilyFallback: const ['Menlo', 'monospace'], fontSize: 12.5, color: t.text),
+                children: kids,
+              )),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
 
   Widget _output(IdeTheme t) => Column(children: [
         Padding(
@@ -153,16 +244,9 @@ class _BottomPanelState extends State<BottomPanel> {
           child: ValueListenableBuilder<int>(
             valueListenable: s.logRev,
             builder: (_, __, ___) {
-              final f = _filter.text.toLowerCase();
-              final lines = s.log.where((l) => (f.isEmpty || l.toLowerCase().contains(f)) && (!onlyErrors || _isErr(l))).toList();
+              final lines = _filteredLog();
               _toBottom();
-              return ListView.builder(
-                key: const ValueKey('out'),
-                controller: _scroll,
-                padding: const EdgeInsets.all(8),
-                itemCount: lines.length,
-                itemBuilder: (_, i) => SelectableText.rich(_line(lines[i], t)),
-              );
+              return _lines(lines, t, key: const ValueKey('out'));
             },
           ),
         ),
@@ -174,13 +258,7 @@ class _BottomPanelState extends State<BottomPanel> {
           _toBottom();
           return Column(children: [
             Expanded(
-              child: ListView.builder(
-                key: ValueKey(ts),
-                controller: _scroll,
-                padding: const EdgeInsets.all(8),
-                itemCount: ts.lines.length,
-                itemBuilder: (_, i) => SelectableText.rich(_line(ts.lines[i], t)),
-              ),
+              child: _lines(ts.lines, t, key: ValueKey(ts)),
             ),
             Focus(
               onKeyEvent: (n, e) {
@@ -230,7 +308,8 @@ class _BottomPanelState extends State<BottomPanel> {
         builder: (_, __, ___) {
           final all = s.diags.values.expand((e) => e).toList()..sort((a, b) => a.severity != b.severity ? a.severity.compareTo(b.severity) : a.path.compareTo(b.path));
           if (all.isEmpty) return Center(child: Text('Sin problemas detectados ✓', style: TextStyle(color: t.muted)));
-          return ListView.builder(
+          return SelectionArea(
+              child: ListView.builder(
             itemCount: all.length,
             itemBuilder: (_, i) {
               final d = all[i];
@@ -247,11 +326,19 @@ class _BottomPanelState extends State<BottomPanel> {
                     Expanded(child: Text(d.message, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5))),
                     const SizedBox(width: 10),
                     Text('$rel:${d.line + 1}', style: TextStyle(fontSize: 11.5, color: t.muted)),
+                    if (d.severity <= 2)
+                      Tooltip(
+                        message: 'Arreglar con IA',
+                        child: InkWell(
+                          onTap: () => s.onAskFix?.call(d.path, d.line + 1, d.message),
+                          child: Padding(padding: const EdgeInsets.all(6), child: Icon(Icons.auto_awesome, size: 15, color: t.accent)),
+                        ),
+                      ),
                   ]),
                 ),
               );
             },
-          );
+          ));
         },
       );
 }

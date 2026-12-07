@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 class ApiError implements Exception {
-  ApiError(this.status, this.message, {this.retryAfter});
+  ApiError(this.status, this.message, {this.retryAfter, this.fatal = false});
+  final bool fatal;
   final int status;
   final String message;
   final int? retryAfter;
-  bool get retryable => status == 429 || status == 500 || status == 502 || status == 503 || status == 529;
+  bool get retryable => !fatal && (status == 429 || status == 500 || status == 502 || status == 503 || status == 529);
   @override
   String toString() => message;
 }
@@ -24,16 +25,23 @@ ApiError apiErrorFrom(int status, String body, String? retryAfter) {
   if (msg.toLowerCase().contains('insufficient_quota') || msg.toLowerCase().contains('exceeded your current quota')) {
     return ApiError(status, 'Sin cuota o saldo en tu cuenta del proveedor. Revisa tu plan y tu facturación.');
   }
+  final low = body.toLowerCase();
+  if (status == 429 && (low.contains('perday') || low.contains('per day') || low.contains('daily'))) {
+    return ApiError(status, 'Se agotó la cuota diaria de este modelo en tu plan. Elige otro modelo (por ejemplo uno «lite»), cambia de proveedor o espera a que se restablezca.', fatal: true);
+  }
+  var ra = int.tryParse(retryAfter ?? '');
+  final rd = RegExp(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"').firstMatch(body);
+  if (ra == null && rd != null) ra = double.parse(rd.group(1)!).ceil();
   final friendly = switch (status) {
     401 => 'La API key no es válida o fue revocada. Revísala en el menú ⋮ del chat.',
     403 => 'Tu API key no tiene permiso para este modelo o recurso.',
-    404 => 'El modelo no existe o no está disponible para tu cuenta. Cambia de modelo en el menú ⋮.',
+    404 => 'El modelo no existe o no está disponible para tu cuenta. Elige otro en «Modelo → Actualizar lista de modelos».',
     413 => 'La conversación es demasiado grande. Empieza un chat nuevo.',
-    429 => 'Límite de uso alcanzado. Espera un momento e inténtalo de nuevo.',
+    429 => 'Límite de uso alcanzado (demasiadas peticiones o tokens por minuto). Espera unos segundos.',
     503 || 529 => 'Los servidores de Anthropic están saturados. Reintenta en unos segundos.',
     _ => null,
   };
-  return ApiError(status, friendly ?? 'Error de la API ($status): $msg', retryAfter: int.tryParse(retryAfter ?? ''));
+  return ApiError(status, friendly ?? 'Error de la API ($status): $msg', retryAfter: ra);
 }
 
 /// Cliente mínimo de la Messages API de Anthropic con respuesta en streaming (SSE).
